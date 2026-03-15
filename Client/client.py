@@ -1,8 +1,29 @@
 #!/usr/bin/env python
 import asyncio
+import json
 
-TCP_IP = input("Enter your server IP: ")
-TCP_PORT = int(input("Enter your server port: "))
+
+async def negotiate_tunnel(reader, writer):
+    request_data = {"action": "request_port", "protocol": "tcp"}
+
+    print("[*] Requesting an port from server...")
+    writer.write(json.dumps(request_data).encode("utf-8"))
+    await writer.drain()
+
+    response_bytes = await reader.read(1024)
+    if not response_bytes:
+        print("[!] Server closed conection while negociating.")
+        return None
+
+    response = json.loads(response_bytes.decode("utf-8"))
+
+    if response.get("status") == "success":
+        assigned_port = response.get("assigned_port")
+        print(f"[+] Success! The server allocated the public port: {assigned_port}")
+        return assigned_port
+    else:
+        print(f"[-] Error from server: {response.get('message')}")
+        return None
 
 
 async def relay_data(reader, writer, direction_name):
@@ -46,13 +67,28 @@ async def handle_local_connection(local_reader, local_writer):
 
 
 async def main():
-    local_server = await asyncio.start_server(
-        handle_local_connection, "127.0.0.1", 8086
-    )
+    global TCP_IP, TCP_PORT, LOCAL_PORT
 
-    print("[*] The client tunnel is listening on 127.0.0.1:8086...")
-    async with local_server:
-        await local_server.serve_forever()
+    TCP_IP = input("Enter server IP: ")
+    TCP_PORT = int(input("Enter sever control port: "))
+    LOCAL_PORT = int(input("Enter local app port: "))
+
+    try:
+        reader, writer = await asyncio.open_connection(TCP_IP, TCP_PORT)
+
+        assigned_port = await negotiate_tunnel(reader, writer)
+
+        if assigned_port:
+            print("\n" + "=" * 50)
+            print("[+] SUCCESS! The tunnel is ready.")
+            print(f"[+] Now you can connect using: {TCP_IP}:{assigned_port}")
+            print("=" * 50 + "\n")
+
+            while True:
+                # TODO: Implement the logic
+                await asyncio.sleep(1)
+    except ConnectionRefusedError:
+        print("[!] I can't connect to the server public control.")
 
 
 if __name__ == "__main__":
