@@ -4,6 +4,36 @@ import json
 import ssl
 import struct
 
+HEADER_FORMAT = "!II"
+HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
+
+
+async def send_frame(tunnel_writer, connection_id, data, lock=None):
+    """Pack and send frame on tunnel"""
+
+    # 8 bytes header
+    header = struct.pack(HEADER_FORMAT, connection_id, len(data))
+    if lock:
+        async with lock:
+            tunnel_writer.write(header + data)
+            await tunnel_writer.drain()
+    else:
+        tunnel_writer.write(header + data)
+        await tunnel_writer.drain()
+
+
+async def read_frame(tunnel_reader):
+    """Read one frame and unpack"""
+    try:
+        header_data = await tunnel_reader.readexactly(HEADER_SIZE)
+        connection_id, data_length = struct.unpack(HEADER_FORMAT, header_data)
+        payload = (
+            await tunnel_reader.readexactly(data_length) if data_length > 0 else b""
+        )
+        return connection_id, payload
+    except asyncio.IncompleteReadError:
+        return None, None
+
 
 async def negotiate_tunnel(reader, writer):
     request_data = {"action": "request_port", "protocol": "tcp"}
@@ -28,52 +58,32 @@ async def negotiate_tunnel(reader, writer):
         return None
 
 
-HEADER_FORMAT = "!II"
-HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
-
-
-async def send_frame(tunnel_writer, connection_id, data):
-    """Pack and send frame on tunnel"""
-    data_length = len(data)
-
-    # 8 bytes header
-    header = struct.pack(HEADER_FORMAT, connection_id, data_length)
-    tunnel_writer.write(header + data)
-    await tunnel_writer.drain()
-
-
-async def read_frame(tunnel_reader):
-    """Read one frame and unpack"""
-    try:
-        header_data = await tunnel_reader.readexactly(HEADER_SIZE)
-        connection_id, data_length = struct.unpack(HEADER_FORMAT, header_data)
-        payload = await tunnel_reader.readexactly(data_length)
-
-        return connection_id, payload
-    except asyncio.IncompleteReadError:
-        return None, None
-
-
 local_connections = {}
 
 
-async def relay_local_to_tunnel(local_reader, tunnel_writer, conn_id):
+async def relay_local_to_tunnel(local_reader, tunnel_writer, conn_id, write_lock):
     """Read data from local application and send them back through tunnel"""
     try:
         while True:
             data = await local_reader.read(4096)
             if not data:
                 break
-            await send_frame(tunnel_writer, conn_id, data)
+            await send_frame(tunnel_writer, conn_id, data, write_lock)
     except Exception as e:
-        print(f"[-] Local connexion {conn_id} was closed: {e}")
+        print(f"[-] Local connexion {conn_id} error: {e}")
     finally:
         # Clear dictionary on connexion close
         if conn_id in local_connections:
             del local_connections[conn_id]
+        try:
+            await send_frame(tunnel_writer, conn_id, b"", write_lock)
+        except Exception:
+            pass
+        print(f"[-] Local connection {conn_id} closed")
 
 
-async def listen_to_tunnel(tunnel_reader, tunnel_writer):
+async def listen_to_tunnel(tunnel_reader, tunnel_writer, LOCAL_PORT):
+    write_lock = asyncio.Lock()
     print(f"[*] Waiting for data through tunnel for local port {LOCAL_PORT}...")
 
     while True:
@@ -81,6 +91,14 @@ async def listen_to_tunnel(tunnel_reader, tunnel_writer):
         if conn_id is None:
             print("[!] Tunnel was closed")
             break
+
+        if not data:
+            if conn_id in local_connections:
+                local_connections[conn_id].close()
+                del local_connections[conn_id]
+                print(f"[-] Closed local connection {conn_id} (server signal)")
+            continue
+
         if conn_id not in local_connections:
             try:
                 local_r, local_w = await asyncio.open_connection(
@@ -89,14 +107,23 @@ async def listen_to_tunnel(tunnel_reader, tunnel_writer):
                 local_connections[conn_id] = local_w
 
                 asyncio.create_task(
-                    relay_local_to_tunnel(local_r, tunnel_writer, conn_id)
+                    relay_local_to_tunnel(local_r, tunnel_writer, conn_id, write_lock)
                 )
+                print(f"[+] New local connection opened for ID {conn_id}")
             except ConnectionRefusedError:
                 print(f"[!] Local application on port {LOCAL_PORT} was closed")
+                await send_frame(tunnel_writer, conn_id, b"", write_lock)
                 continue
 
-        local_connections[conn_id].write(data)
-        await local_connections[conn_id].drain()
+        try:
+            local_connections[conn_id].write(data)
+            await local_connections[conn_id].drain()
+        except Exception as e:
+            print(f"[!] Error writing to local connection {conn_id}: {e}")
+
+            if conn_id in local_connections:
+                del local_connections[conn_id]
+            await send_frame(tunnel_writer, conn_id, b"", write_lock)
 
 
 async def main():
@@ -123,7 +150,7 @@ async def main():
             print(f"[+] Now you can connect using: {TCP_IP}:{assigned_port}")
             print("=" * 50 + "\n")
 
-            await listen_to_tunnel(reader, writer)
+            await listen_to_tunnel(reader, writer, LOCAL_PORT)
 
     except ConnectionRefusedError:
         print("[!] I can't connect to the server public control.")

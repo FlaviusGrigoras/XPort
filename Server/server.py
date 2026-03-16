@@ -4,6 +4,8 @@ import json
 import ssl
 import struct
 
+active_tunnels = {}
+
 TCP_IP = "0.0.0.0"
 TCP_PORT = 6565
 BUFFER_SIZE = 1024
@@ -11,7 +13,7 @@ BUFFER_SIZE = 1024
 active_public_connections = {}
 connection_counter = 0
 active_clients = 0
-AVAILABLE_PORTS = {port: None for port in range(6000, 6010)}
+AVAILABLE_PORTS = {port: None for port in range(7000, 7010)}
 
 
 async def handle_public_client(public_reader, public_writer, tunnel_writer):
@@ -32,12 +34,12 @@ async def handle_client(reader, writer):
     global active_clients
     active_clients += 1
 
-    # writer.get_extra_info('peername') for client (IP, Port)
     addr = writer.get_extra_info("peername")
     print(f"[+] New connection from: {addr}")
-    print(f"[i] Active clients right now: {active_clients}")
+    print(f"[i] Active clients: {active_clients}")
 
     assigned_port = None
+    public_server = None
 
     try:
         data = await reader.read(1024)
@@ -48,14 +50,13 @@ async def handle_client(reader, writer):
         request = json.loads(data.decode("utf-8"))
 
         if request.get("action") == "request_port":
-            response_data = {"status": "error", "message": "There are no free ports"}
+            response_data = {"status": "error", "message": "No free ports available"}
             assigned_port = None
 
-            for port, stare in AVAILABLE_PORTS.items():
-                if stare is None:
+            for port, state in AVAILABLE_PORTS.items():
+                if state is None:
                     AVAILABLE_PORTS[port] = addr
                     assigned_port = port
-
                     response_data = {"status": "success", "assigned_port": port}
                     break
 
@@ -63,97 +64,105 @@ async def handle_client(reader, writer):
             await writer.drain()
 
             if response_data["status"] == "error":
-                writer.close()
                 return
 
             tunnel_connections = {}
             connection_counter = 1
 
-            # Function to gestionate one user from internet
+            write_lock = asyncio.Lock()
+
             async def handle_external_user(user_reader, user_writer):
                 nonlocal connection_counter
                 conn_id = connection_counter
                 connection_counter += 1
-
                 tunnel_connections[conn_id] = user_writer
                 user_addr = user_writer.get_extra_info("peername")
-                print(
-                    f"[+] User connected from internet: {user_addr} (Assigned ID: {conn_id})"
-                )
+                print(f"[+] Internet user connected: {user_addr} (ID: {conn_id})")
 
                 try:
                     while True:
                         user_data = await user_reader.read(4096)
                         if not user_data:
                             break
-                        await send_frame(writer, conn_id, user_data)
+                        await send_frame(writer, conn_id, user_data, write_lock)
                 except Exception as e:
-                    print(f"[-] Connection with internet user {conn_id} closed: {e}")
+                    print(f"[-] Internet user {conn_id} error: {e}")
                 finally:
                     if conn_id in tunnel_connections:
                         del tunnel_connections[conn_id]
+                    try:
+                        await send_frame(writer, conn_id, b"", write_lock)
+                    except Exception:
+                        pass
                     user_writer.close()
+                    print(f"[-] Internet user {conn_id} disconnected")
 
-            print(f"[*] Oppening public port {assigned_port} to the internet...")
+            print(f"[*] Opening public port {assigned_port}...")
             public_server = await asyncio.start_server(
                 handle_external_user, "0.0.0.0", assigned_port
             )
 
     except Exception as e:
-        print(f"[!] Error negociating with {addr}: {e}")
-        writer.close()
+        print(f"[!] Error negotiating with {addr}: {e}")
         return
 
-    print(f"[*] Finished nociating with {addr}. Waiting for data...")
+    print(f"[*] Tunnel active for {addr}. Forwarding data...")
 
-    # Unpack data from tunnel
+    # Forward responses from client back to internet users
     while True:
-        # Reading data from client.py
         conn_id, payload = await read_frame(reader)
 
         if conn_id is None:
-            print(f"[!] Tunnel connection with {addr} was closed.")
+            print(f"[!] Tunnel with {addr} closed.")
             break
 
-        # Seding data to designated user
-        if conn_id in tunnel_connections:
+        if conn_id not in tunnel_connections:
+            continue
+
+        if not payload:
             try:
-                tunnel_connections[conn_id].write(payload)
-                await tunnel_connections[conn_id].drain()
-            except Exception as e:
-                print(
-                    f"[!] Unexpected error sending data to public user {conn_id}: {e}"
-                )
-    # -- CLEANING --
-    active_clients-=1
+                tunnel_connections[conn_id].close()
+            except Exception:
+                pass
+            del tunnel_connections[conn_id]
+            print(f"[-] Closed internet user {conn_id} (client signal)")
+            continue
+
+        try:
+            tunnel_connections[conn_id].write(payload)
+            await tunnel_connections[conn_id].drain()
+        except Exception as e:
+            print(f"[!] Error sending to internet user {conn_id}: {e}")
+            del tunnel_connections[conn_id]
 
     if assigned_port:
         AVAILABLE_PORTS[assigned_port] = None
-        print(f"[*] Port {assigned_port} was cleared.")
+        print(f"[*] Port {assigned_port} freed.")
 
-        if "public_server" in locals():
-            public_server.close()
-            await public_server.wait_closed()
-            print(f"[*] Public server on port {assigned_port} was closed.")
+    if public_server:
+        public_server.close()
+        await public_server.wait_closed()
+        print(f"[*] Public server on port {assigned_port} closed.")
 
-    print(f"[-] Connection with {addr} closed.")
     writer.close()
     await writer.wait_closed()
-    print(f"[i] Active clients right now: {active_clients}")
+    print(f"[-] Connection with {addr} closed.")
 
 
 HEADER_FORMAT = "!II"
 HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
 
 
-async def send_frame(tunnel_writer, connection_id, data):
+async def send_frame(tunnel_writer, connection_id, data, lock=None):
     """Pack and send frame on tunnel"""
-    data_length = len(data)
-
-    # 8 bytes header
-    header = struct.pack(HEADER_FORMAT, connection_id, data_length)
-    tunnel_writer.write(header + data)
-    await tunnel_writer.drain()
+    header = struct.pack(HEADER_FORMAT, connection_id, len(data))
+    if lock:
+        async with lock:
+            tunnel_writer.write(header + data)
+            await tunnel_writer.drain()
+    else:
+        tunnel_writer.write(header + data)
+        await tunnel_writer.drain()
 
 
 async def read_frame(tunnel_reader):
@@ -169,11 +178,19 @@ async def read_frame(tunnel_reader):
 
 
 async def main():
+    async def _handle_client_wrapper(reader, writer):
+        global active_clients
+        try:
+            await handle_client(reader, writer)
+        finally:
+            active_clients -= 1
+            print(f"[i] Active clients: {active_clients}")
+
     ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     ssl_context.load_cert_chain(certfile="cert.pem", keyfile="key.pem")
 
     server = await asyncio.start_server(
-        handle_client, TCP_IP, TCP_PORT, ssl=ssl_context
+        _handle_client_wrapper, TCP_IP, TCP_PORT, ssl=ssl_context
     )
 
     addrs = ", ".join(str(sock.getsockname()) for sock in server.sockets)
