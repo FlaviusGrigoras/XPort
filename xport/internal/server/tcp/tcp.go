@@ -2,6 +2,7 @@ package tcp
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 
@@ -9,16 +10,32 @@ import (
 )
 
 type Server struct {
-	localAddr  string
-	listener   net.Listener
-	tunnels    map[uint32]net.Conn
+	localAddr   string
+	forwardAddr string
+	listener    net.Listener
+	tunnels     map[uint32]net.Conn
 }
 
 func (s *Server) Start(ctx context.Context, opts protocol.StartOptions) error {
 	s.localAddr = opts.LocalAddr
+	s.forwardAddr = opts.ForwardAddr
 	s.tunnels = make(map[uint32]net.Conn)
 
-	ln, err := net.Listen("tcp", s.localAddr)
+	var ln net.Listener
+	var err error
+
+	if opts.TLSEnabled {
+		cert, err := tls.LoadX509KeyPair(opts.TLSCertFile, opts.TLSKeyFile)
+		if err != nil {
+			return fmt.Errorf("failed to load TLS cert: %w", err)
+		}
+		tlsConfig := &tls.Config{
+			Certificates: []tls.Certificate{cert},
+		}
+		ln, err = tls.Listen("tcp", s.localAddr, tlsConfig)
+	} else {
+		ln, err = net.Listen("tcp", s.localAddr)
+	}
 	if err != nil {
 		return err
 	}
@@ -63,7 +80,7 @@ func (s *Server) handleConnection(conn net.Conn) {
 }
 
 func (s *Server) createTunnel(connID uint32, initialPayload []byte, clientConn net.Conn) {
-	localConn, err := net.Dial("tcp", s.localAddr)
+	localConn, err := net.Dial("tcp", s.forwardAddr)
 	if err != nil {
 		return
 	}
@@ -94,6 +111,13 @@ func (s *Server) HandlePayload(connID uint32, payload []byte) error {
 	}
 	_, err := conn.Write(payload)
 	return err
+}
+
+func (s *Server) Addr() net.Addr {
+	if s.listener != nil {
+		return s.listener.Addr()
+	}
+	return nil
 }
 
 func (s *Server) Stop() error {
