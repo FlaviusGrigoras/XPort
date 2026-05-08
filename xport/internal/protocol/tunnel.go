@@ -9,10 +9,16 @@ type TunnelProtocol interface {
 }
 
 type StartOptions struct {
-	LocalAddr  string
-	RemoteAddr string
-	ConnID     uint32
-	Extra      map[string]interface{}
+	LocalAddr   string
+	RemoteAddr  string
+	ForwardAddr string
+	ConnID      uint32
+	Extra       map[string]interface{}
+	// TLS options
+	TLSEnabled            bool
+	TLSCertFile           string
+	TLSKeyFile            string
+	TLSInsecureSkipVerify bool
 }
 
 type ProtocolFactory func() TunnelProtocol
