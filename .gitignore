@@ -210,3 +210,9 @@ __marimo__/
 *.pem
 *.crt
 *.key
+
+.opencode/
+PLAN.md
+skills-lock.json
+.agents/
+TESTING.md
