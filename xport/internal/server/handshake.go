@@ -85,11 +85,12 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 	}
 
 	resolver := NewUnifiedResolver()
+	tunnelWriter := protocol.NewTunnelWriter(conn)
 	var handler ProtocolHandler
 	var stopper func()
 
 	if protoType == 1 { // TCP
-		pub := NewPublicServer(port, conn, resolver)
+		pub := NewPublicServer(port, conn, resolver, tunnelWriter)
 		if err := pub.Start(); err != nil {
 			resolver.Stop()
 			h.pool.Release(port)
@@ -103,7 +104,7 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 		opts := protocol.StartOptions{
 			LocalAddr: fmt.Sprintf("0.0.0.0:%d", port),
 			WriteFunc: func(connID uint32, payload []byte) error {
-				return protocol.WriteFrame(conn, connID, payload)
+				return tunnelWriter.WriteFrame(connID, payload)
 			},
 			AssignConnID: func() uint32 {
 				return resolver.GenerateID()
@@ -139,9 +140,6 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 		return
 	}
 
-	fmt.Printf("[server] Connected to %s, forwarded port %d\n", clientAddr, port)
-	fmt.Printf("[server] Starting readLoop for conn %v\n", conn)
-
 	h.readLoop(conn, stopper, resolver, port)
 }
 
@@ -155,20 +153,15 @@ func (h *HandshakeServer) readLoop(conn net.Conn, stopper func(), resolver *Unif
 		h.mu.Unlock()
 		h.dumpStatus()
 		conn.Close()
-		fmt.Printf("Client disconnected, port %d released\n", port)
 	}()
 
 	for {
 		frame, err := protocol.ReadFrame(conn)
 		if err != nil {
-			fmt.Printf("[server] readLoop error: %v\n", err)
 			return
 		}
-		fmt.Printf("[server] received frame: connID=%d, payloadLen=%d\n", frame.ConnectionID, len(frame.Payload))
 		if len(frame.Payload) > 0 {
-			if err := resolver.RoutePayload(frame.ConnectionID, frame.Payload); err != nil {
-				fmt.Printf("[server] route error: %v\n", err)
-			}
+			_ = resolver.RoutePayload(frame.ConnectionID, frame.Payload)
 		}
 	}
 }

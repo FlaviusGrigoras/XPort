@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -20,6 +21,14 @@ import (
 var rootCmd = &cobra.Command{
 	Use:   "xport",
 	Short: "XPort TCP tunneling tool",
+}
+
+type TunnelClient interface {
+	Connect(serverAddr string) error
+	SetLocalService(addr string)
+	Start(ctx context.Context) error
+	AssignedPort() int
+	Stop() error
 }
 
 var startCmd = &cobra.Command{
@@ -66,14 +75,6 @@ var startClientCmd = &cobra.Command{
 		protoStr, _ := cmd.Flags().GetString("proto")
 		protoStr = strings.ToLower(strings.TrimSpace(protoStr))
 
-		type TunnelClient interface {
-			Connect(serverAddr string) error
-			SetLocalService(addr string)
-			Start(ctx context.Context) error
-			AssignedPort() int
-			Stop() error
-		}
-
 		var client TunnelClient
 		if protoStr == "udp" {
 			client = &udp.Client{}
@@ -83,17 +84,6 @@ var startClientCmd = &cobra.Command{
 			return fmt.Errorf("unsupported protocol: %s", protoStr)
 		}
 
-		if err := client.Connect(fmt.Sprintf("%s:9100", serverIP)); err != nil {
-			return err
-		}
-
-		fmt.Print("How many ports to forward? ")
-		input, _ = reader.ReadString('\n')
-		numPorts, err := strconv.Atoi(strings.TrimSpace(input))
-		if err != nil || numPorts <= 0 {
-			return fmt.Errorf("invalid number")
-		}
-
 		fmt.Print("Enter local port: ")
 		input, _ = reader.ReadString('\n')
 		localPort := strings.TrimSpace(input)
@@ -101,8 +91,41 @@ var startClientCmd = &cobra.Command{
 			return fmt.Errorf("local port required")
 		}
 
-		client.SetLocalService(fmt.Sprintf("127.0.0.1:%s", localPort))
+		fmt.Print("Run in background? (y/N): ")
+		input, _ = reader.ReadString('\n')
+		bg := strings.ToLower(strings.TrimSpace(input)) == "y"
 
+		if bg {
+			execCmd := exec.Command(os.Args[0], "daemon", "client", serverIP, localPort, protoStr)
+			detachProcess(execCmd)
+			outPipe, err := execCmd.StdoutPipe()
+			if err != nil {
+				return err
+			}
+			if err := execCmd.Start(); err != nil {
+				return fmt.Errorf("failed to start background process: %w", err)
+			}
+
+			os.WriteFile("/tmp/xport_client.pid", []byte(strconv.Itoa(execCmd.Process.Pid)), 0644)
+
+			scanner := bufio.NewScanner(outPipe)
+			for scanner.Scan() {
+				line := scanner.Text()
+				fmt.Println(line)
+				if strings.Contains(line, "Forwarding") || strings.Contains(line, "error") {
+					break
+				}
+			}
+			fmt.Println("\nClient is now running in the background!")
+			fmt.Println("You can safely close this terminal. Run 'xport stop' to terminate it.")
+			os.Exit(0)
+			return nil
+		}
+
+		if err := client.Connect(fmt.Sprintf("%s:9100", serverIP)); err != nil {
+			return err
+		}
+		client.SetLocalService(fmt.Sprintf("127.0.0.1:%s", localPort))
 		if err := client.Start(ctx); err != nil {
 			return fmt.Errorf("start client: %w", err)
 		}
@@ -111,6 +134,72 @@ var startClientCmd = &cobra.Command{
 		fmt.Println("Press Ctrl+C to stop")
 		waitForSignal()
 		return client.Stop()
+	},
+}
+
+var daemonCmd = &cobra.Command{
+	Use:    "daemon",
+	Hidden: true,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) < 4 || args[0] != "client" {
+			return nil
+		}
+		serverIP := args[1]
+		localPort := args[2]
+		protoStr := args[3]
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var client TunnelClient
+		if protoStr == "udp" {
+			client = &udp.Client{}
+		} else {
+			client = &tcp.Client{}
+		}
+
+		if err := client.Connect(fmt.Sprintf("%s:9100", serverIP)); err != nil {
+			fmt.Println("error:", err)
+			return err
+		}
+
+		client.SetLocalService(fmt.Sprintf("127.0.0.1:%s", localPort))
+		if err := client.Start(ctx); err != nil {
+			fmt.Println("error:", err)
+			return err
+		}
+
+		fmt.Printf("Forwarding %s localhost:%s → server:%d\n", strings.ToUpper(protoStr), localPort, client.AssignedPort())
+		waitForSignal()
+		return client.Stop()
+	},
+}
+
+var stopCmd = &cobra.Command{
+	Use:   "stop",
+	Short: "Stop the background client",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		data, err := os.ReadFile("/tmp/xport_client.pid")
+		if err != nil {
+			fmt.Println("No background client is currently running.")
+			return nil
+		}
+		pid, err := strconv.Atoi(string(data))
+		if err != nil {
+			return err
+		}
+		process, err := os.FindProcess(pid)
+		if err != nil {
+			fmt.Println("Process not found.")
+			return nil
+		}
+		if err := process.Signal(syscall.SIGTERM); err != nil {
+			fmt.Println("Failed to stop process:", err)
+		} else {
+			fmt.Println("Background client stopped successfully.")
+		}
+		os.Remove("/tmp/xport_client.pid")
+		return nil
 	},
 }
 
@@ -152,6 +241,8 @@ func init() {
 	startCmd.AddCommand(startClientCmd)
 	rootCmd.AddCommand(startCmd)
 	rootCmd.AddCommand(statusCmd)
+	rootCmd.AddCommand(stopCmd)
+	rootCmd.AddCommand(daemonCmd)
 }
 
 func main() {

@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/binary"
 	"io"
+	"sync"
 )
 
 const FrameHeaderSize = 8 // 4B conn ID + 4B payload length
@@ -13,17 +14,25 @@ type Frame struct {
 	Payload      []byte
 }
 
-func WriteFrame(w io.Writer, connID uint32, payload []byte) error {
-	header := make([]byte, FrameHeaderSize)
-	binary.BigEndian.PutUint32(header[0:4], connID)
-	binary.BigEndian.PutUint32(header[4:8], uint32(len(payload)))
-	if _, err := w.Write(header); err != nil {
-		return err
-	}
-	if _, err := w.Write(payload); err != nil {
-		return err
-	}
-	return nil
+type TunnelWriter struct {
+	w  io.Writer
+	mu sync.Mutex
+}
+
+func NewTunnelWriter(w io.Writer) *TunnelWriter {
+	return &TunnelWriter{w: w}
+}
+
+func (t *TunnelWriter) WriteFrame(connID uint32, payload []byte) error {
+	frame := make([]byte, FrameHeaderSize+len(payload))
+	binary.BigEndian.PutUint32(frame[0:4], connID)
+	binary.BigEndian.PutUint32(frame[4:8], uint32(len(payload)))
+	copy(frame[8:], payload)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, err := t.w.Write(frame)
+	return err
 }
 
 func ReadFrame(r io.Reader) (*Frame, error) {

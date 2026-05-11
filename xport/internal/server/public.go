@@ -11,18 +11,20 @@ import (
 type PublicServer struct {
 	port     int
 	tunnel   net.Conn
-	ln       net.Listener
-	conns    map[uint32]net.Conn
-	mu       sync.Mutex
-	resolver *UnifiedResolver
+	ln           net.Listener
+	conns        map[uint32]net.Conn
+	mu           sync.Mutex
+	resolver     *UnifiedResolver
+	tunnelWriter *protocol.TunnelWriter
 }
 
-func NewPublicServer(port int, tunnel net.Conn, resolver *UnifiedResolver) *PublicServer {
+func NewPublicServer(port int, tunnel net.Conn, resolver *UnifiedResolver, tunnelWriter *protocol.TunnelWriter) *PublicServer {
 	return &PublicServer{
-		port:     port,
-		tunnel:   tunnel,
-		conns:    make(map[uint32]net.Conn),
-		resolver: resolver,
+		port:         port,
+		tunnel:       tunnel,
+		conns:        make(map[uint32]net.Conn),
+		resolver:     resolver,
+		tunnelWriter: tunnelWriter,
 	}
 }
 
@@ -67,12 +69,10 @@ func (p *PublicServer) handlePublic(conn net.Conn, connID uint32) {
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
-			fmt.Printf("[public] read error on conn %d: %v\n", connID, err)
 			return
 		}
 		if n > 0 {
-			fmt.Printf("[public] received %d bytes from public, sending to tunnel (connID=%d)\n", n, connID)
-			protocol.WriteFrame(p.tunnel, connID, buf[:n])
+			p.tunnelWriter.WriteFrame(connID, buf[:n])
 		}
 	}
 }

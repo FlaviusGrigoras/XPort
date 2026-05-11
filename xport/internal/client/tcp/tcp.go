@@ -18,6 +18,7 @@ type Client struct {
 	assignedPort int
 	tunnels      map[uint32]net.Conn
 	mu           sync.Mutex
+	tunnelWriter *protocol.TunnelWriter
 }
 
 func (c *Client) Connect(serverAddr string) error {
@@ -26,7 +27,7 @@ func (c *Client) Connect(serverAddr string) error {
 		return fmt.Errorf("connect to server: %w", err)
 	}
 	c.conn = conn
-	fmt.Printf("[client] Connected to %s, c.conn=%v\n", serverAddr, conn)
+	c.tunnelWriter = protocol.NewTunnelWriter(conn)
 
 	// Send protocol identifier (1 = TCP)
 	if err := binary.Write(c.conn, binary.BigEndian, uint8(1)); err != nil {
@@ -35,13 +36,10 @@ func (c *Client) Connect(serverAddr string) error {
 	}
 
 	var port uint16
-	fmt.Println("[client] Waiting for handshake...")
 	if err := binary.Read(c.conn, binary.BigEndian, &port); err != nil {
-		fmt.Printf("[client] Handshake read error: %v\n", err)
 		conn.Close()
 		return fmt.Errorf("read handshake: %w", err)
 	}
-	fmt.Printf("[client] Received port: %d\n", port)
 
 	if port == 0 {
 		conn.Close()
@@ -49,7 +47,6 @@ func (c *Client) Connect(serverAddr string) error {
 	}
 
 	c.assignedPort = int(port)
-	fmt.Printf("Connected to %s:%d\n", serverAddr, port)
 	return nil
 }
 
@@ -64,18 +61,15 @@ func (c *Client) Start(ctx context.Context) error {
 }
 
 func (c *Client) readLoop(ctx context.Context) {
-	fmt.Println("[client] readLoop started")
 	for {
 		select {
 		case <-ctx.Done():
-			fmt.Println("[client] readLoop: context done")
 			return
 		default:
 		}
 
 		frame, err := protocol.ReadFrame(c.conn)
 		if err != nil {
-			fmt.Printf("[client] readLoop error: %v\n", err)
 			return
 		}
 
@@ -124,7 +118,7 @@ func (c *Client) handleNewConnection(connID uint32, initialPayload []byte) {
 			return
 		}
 		if n > 0 {
-			protocol.WriteFrame(c.conn, connID, buf[:n])
+			c.tunnelWriter.WriteFrame(connID, buf[:n])
 		}
 	}
 }
