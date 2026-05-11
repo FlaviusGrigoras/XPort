@@ -21,6 +21,21 @@ const (
 type idMap struct {
 	addrToConnID map[string]uint32
 	connIDToAddr map[uint32]*net.UDPAddr
+
+	// TimerWheel state
+	slots       [][]uint32
+	currentSlot int
+	connPos     map[uint32]int // connID -> slot index
+}
+
+func refreshTimer(state *idMap, connID uint32) {
+	ticks := int(IdleTimeout / time.Second)
+	if ticks < 1 {
+		ticks = 1
+	}
+	targetSlot := (state.currentSlot + ticks) % len(state.slots)
+	state.slots[targetSlot] = append(state.slots[targetSlot], connID)
+	state.connPos[connID] = targetSlot
 }
 
 type UDPProtocol struct {
@@ -78,18 +93,50 @@ func (u *UDPProtocol) Start(ctx context.Context, opts protocol.StartOptions) err
 }
 
 func (u *UDPProtocol) stateTracker() {
+	slotsCount := int(IdleTimeout/time.Second) + 1
 	state := &idMap{
 		addrToConnID: make(map[string]uint32),
 		connIDToAddr: make(map[uint32]*net.UDPAddr),
+		slots:        make([][]uint32, slotsCount),
+		connPos:      make(map[uint32]int),
 	}
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
 	for {
 		select {
 		case <-u.ctx.Done():
 			return
 		case op := <-u.stateChan:
 			op(state)
+		case <-ticker.C:
+			expired := state.slots[state.currentSlot]
+			state.slots[state.currentSlot] = nil
+
+			for _, connID := range expired {
+				if pos, ok := state.connPos[connID]; ok && pos == state.currentSlot {
+					u.handleTimeout(state, connID)
+				}
+			}
+			state.currentSlot = (state.currentSlot + 1) % len(state.slots)
 		}
 	}
+}
+
+func (u *UDPProtocol) handleTimeout(state *idMap, connID uint32) {
+	if addr, ok := state.connIDToAddr[connID]; ok {
+		delete(state.addrToConnID, addr.String())
+		delete(state.connIDToAddr, connID)
+	}
+	delete(state.connPos, connID)
+
+	u.tunnelsMu.Lock()
+	if conn, exists := u.tunnels[connID]; exists {
+		conn.Close()
+		delete(u.tunnels, connID)
+	}
+	u.tunnelsMu.Unlock()
 }
 
 func (u *UDPProtocol) listenerLoop() {
@@ -134,6 +181,7 @@ func (u *UDPProtocol) listenerLoop() {
 				state.addrToConnID[addrStr] = connID
 				state.connIDToAddr[connID] = remoteAddr
 			}
+			refreshTimer(state, connID)
 			replyChan <- connID
 		}
 		connID := <-replyChan
@@ -184,7 +232,14 @@ func (u *UDPProtocol) HandlePayload(connID uint32, payload []byte) error {
 			u.tunnels[connID] = conn
 			u.tunnelsMu.Unlock()
 
+			u.stateChan <- func(state *idMap) {
+				refreshTimer(state, connID)
+			}
 			go u.handleForwardConn(connID, conn)
+		} else {
+			u.stateChan <- func(state *idMap) {
+				refreshTimer(state, connID)
+			}
 		}
 
 		_, err := conn.Write(data)
@@ -195,6 +250,7 @@ func (u *UDPProtocol) HandlePayload(connID uint32, payload []byte) error {
 	if u.listenConn != nil {
 		replyChan := make(chan *net.UDPAddr, 1)
 		u.stateChan <- func(state *idMap) {
+			refreshTimer(state, connID)
 			replyChan <- state.connIDToAddr[connID]
 		}
 		remoteAddr := <-replyChan
@@ -212,26 +268,19 @@ func (u *UDPProtocol) HandlePayload(connID uint32, payload []byte) error {
 func (u *UDPProtocol) handleForwardConn(connID uint32, conn *net.UDPConn) {
 	buf := make([]byte, 2048)
 
-	// TimerWheel integration for idle timeout tracking (placeholder for now, using standard timer)
-	timer := time.NewTimer(IdleTimeout)
-	defer timer.Stop()
-
 	for {
-		conn.SetReadDeadline(time.Now().Add(IdleTimeout))
 		n, err := conn.Read(buf)
 		if err != nil {
-			u.tunnelsMu.Lock()
-			delete(u.tunnels, connID)
-			u.tunnelsMu.Unlock()
-			conn.Close()
-			return
+			return // Connection closed by TimerWheel or Stop
 		}
 
 		if n > MaxUDPPayloadSize {
 			continue // Drop exceeding MTU
 		}
 
-		timer.Reset(IdleTimeout)
+		u.stateChan <- func(state *idMap) {
+			refreshTimer(state, connID)
+		}
 
 		packetData := make([]byte, n)
 		copy(packetData, buf[:n])

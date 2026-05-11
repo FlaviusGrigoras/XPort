@@ -28,6 +28,12 @@ func (c *Client) Connect(serverAddr string) error {
 	c.conn = conn
 	fmt.Printf("[client] Connected to %s, c.conn=%v\n", serverAddr, conn)
 
+	// Send protocol identifier (1 = TCP)
+	if err := binary.Write(c.conn, binary.BigEndian, uint8(1)); err != nil {
+		conn.Close()
+		return fmt.Errorf("write handshake: %w", err)
+	}
+
 	var port uint16
 	fmt.Println("[client] Waiting for handshake...")
 	if err := binary.Read(c.conn, binary.BigEndian, &port); err != nil {
