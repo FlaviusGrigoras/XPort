@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/anomalyco/xport/internal/client/tcp"
-	xportserver "github.com/anomalyco/xport/internal/server"
 	"github.com/anomalyco/xport/internal/protocol"
+	xportserver "github.com/anomalyco/xport/internal/server"
 )
 
 func TestTCPTunnelIntegration(t *testing.T) {

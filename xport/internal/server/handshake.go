@@ -19,8 +19,9 @@ type HandshakeServer struct {
 }
 
 type clientSession struct {
-	conn net.Conn
-	pub  *PublicServer
+	conn     net.Conn
+	pub      *PublicServer
+	resolver *UnifiedResolver
 }
 
 func NewHandshakeServer(pool *PortPool) *HandshakeServer {
@@ -73,21 +74,25 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 		return
 	}
 
-	pub := NewPublicServer(port, conn)
+	resolver := NewUnifiedResolver()
+
+	pub := NewPublicServer(port, conn, resolver)
 
 	if err := pub.Start(); err != nil {
+		resolver.Stop()
 		h.pool.Release(port)
 		conn.Close()
 		return
 	}
 
 	h.mu.Lock()
-	h.active[port] = &clientSession{conn: conn, pub: pub}
+	h.active[port] = &clientSession{conn: conn, pub: pub, resolver: resolver}
 	h.mu.Unlock()
 
 	if err := binary.Write(conn, binary.BigEndian, uint16(port)); err != nil {
 		h.pool.Release(port)
 		pub.Stop()
+		resolver.Stop()
 		conn.Close()
 		return
 	}
@@ -95,12 +100,13 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 	fmt.Printf("[server] Connected to %s, forwarded port %d\n", clientAddr, port)
 	fmt.Printf("[server] Starting readLoop for conn %v\n", conn)
 
-	h.readLoop(conn, pub, port)
+	h.readLoop(conn, pub, resolver, port)
 }
 
-func (h *HandshakeServer) readLoop(conn net.Conn, pub *PublicServer, port int) {
+func (h *HandshakeServer) readLoop(conn net.Conn, pub *PublicServer, resolver *UnifiedResolver, port int) {
 	defer func() {
 		pub.Stop()
+		resolver.Stop()
 		h.pool.Release(port)
 		h.mu.Lock()
 		delete(h.active, port)
@@ -117,7 +123,9 @@ func (h *HandshakeServer) readLoop(conn net.Conn, pub *PublicServer, port int) {
 		}
 		fmt.Printf("[server] received frame: connID=%d, payloadLen=%d\n", frame.ConnectionID, len(frame.Payload))
 		if len(frame.Payload) > 0 {
-			pub.SendToPublic(frame.ConnectionID, frame.Payload)
+			if err := resolver.RoutePayload(frame.ConnectionID, frame.Payload); err != nil {
+				fmt.Printf("[server] route error: %v\n", err)
+			}
 		}
 	}
 }
@@ -131,6 +139,7 @@ func (h *HandshakeServer) Stop() {
 	defer h.mu.Unlock()
 	for port, session := range h.active {
 		session.pub.Stop()
+		session.resolver.Stop()
 		h.pool.Release(port)
 		session.conn.Close()
 		delete(h.active, port)

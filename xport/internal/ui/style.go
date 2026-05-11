@@ -19,8 +19,8 @@ const (
 )
 
 const (
-	BoxH = "─"
-	BoxV = "│"
+	BoxH  = "─"
+	BoxV  = "│"
 	BoxTL = "╔"
 	BoxTR = "╗"
 	BoxBL = "╚"
