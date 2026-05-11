@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/anomalyco/xport/internal/client/tcp"
+	"github.com/anomalyco/xport/internal/client/udp"
 	xportserver "github.com/anomalyco/xport/internal/server"
 )
 
@@ -62,7 +63,26 @@ var startClientCmd = &cobra.Command{
 			return fmt.Errorf("server IP required")
 		}
 
-		client := &tcp.Client{}
+		protoStr, _ := cmd.Flags().GetString("proto")
+		protoStr = strings.ToLower(strings.TrimSpace(protoStr))
+
+		type TunnelClient interface {
+			Connect(serverAddr string) error
+			SetLocalService(addr string)
+			Start(ctx context.Context) error
+			AssignedPort() int
+			Stop() error
+		}
+
+		var client TunnelClient
+		if protoStr == "udp" {
+			client = &udp.Client{}
+		} else if protoStr == "tcp" {
+			client = &tcp.Client{}
+		} else {
+			return fmt.Errorf("unsupported protocol: %s", protoStr)
+		}
+
 		if err := client.Connect(fmt.Sprintf("%s:9100", serverIP)); err != nil {
 			return err
 		}
@@ -87,18 +107,32 @@ var startClientCmd = &cobra.Command{
 			return fmt.Errorf("start client: %w", err)
 		}
 
-		fmt.Printf("Forwarding localhost:%s → server:%d\n", localPort, client.AssignedPort())
+		fmt.Printf("Forwarding %s localhost:%s → server:%d\n", strings.ToUpper(protoStr), localPort, client.AssignedPort())
 		fmt.Println("Press Ctrl+C to stop")
 		waitForSignal()
 		return client.Stop()
 	},
 }
 
-var stopCmd = &cobra.Command{
-	Use:   "stop",
-	Short: "Stop tunnel",
+var statusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Show active connections",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		fmt.Println("Not implemented")
+		data, err := os.ReadFile("/tmp/xport.status")
+		if err != nil {
+			if os.IsNotExist(err) {
+				fmt.Println("No active server running or no connections.")
+				return nil
+			}
+			return fmt.Errorf("read status: %w", err)
+		}
+		str := string(data)
+		if strings.TrimSpace(str) == "" {
+			fmt.Println("Server running, 0 active connections.")
+		} else {
+			fmt.Println("Active Connections:")
+			fmt.Print(str)
+		}
 		return nil
 	},
 }
@@ -114,9 +148,10 @@ func init() {
 	startServerCmd.Flags().Int("pool-max", 8009, "Pool end port")
 
 	startCmd.AddCommand(startServerCmd)
+	startClientCmd.Flags().StringP("proto", "p", "tcp", "Protocol to tunnel (tcp or udp)")
 	startCmd.AddCommand(startClientCmd)
 	rootCmd.AddCommand(startCmd)
-	rootCmd.AddCommand(stopCmd)
+	rootCmd.AddCommand(statusCmd)
 }
 
 func main() {
