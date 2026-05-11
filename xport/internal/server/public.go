@@ -9,20 +9,20 @@ import (
 )
 
 type PublicServer struct {
-	port    int
-	tunnel  net.Conn
-	ln      net.Listener
-	conns   map[uint32]net.Conn
-	mu      sync.Mutex
-	nextID  uint32
+	port     int
+	tunnel   net.Conn
+	ln       net.Listener
+	conns    map[uint32]net.Conn
+	mu       sync.Mutex
+	resolver *UnifiedResolver
 }
 
-func NewPublicServer(port int, tunnel net.Conn) *PublicServer {
+func NewPublicServer(port int, tunnel net.Conn, resolver *UnifiedResolver) *PublicServer {
 	return &PublicServer{
-		port:   port,
-		tunnel: tunnel,
-		conns:  make(map[uint32]net.Conn),
-		nextID: 1,
+		port:     port,
+		tunnel:   tunnel,
+		conns:    make(map[uint32]net.Conn),
+		resolver: resolver,
 	}
 }
 
@@ -43,9 +43,10 @@ func (p *PublicServer) acceptLoop() {
 		if err != nil {
 			return
 		}
+		connID := p.resolver.GenerateID()
+		p.resolver.Register(connID, p)
+
 		p.mu.Lock()
-		connID := p.nextID
-		p.nextID++
 		p.conns[connID] = conn
 		p.mu.Unlock()
 
@@ -56,6 +57,7 @@ func (p *PublicServer) acceptLoop() {
 func (p *PublicServer) handlePublic(conn net.Conn, connID uint32) {
 	defer func() {
 		conn.Close()
+		p.resolver.Unregister(connID)
 		p.mu.Lock()
 		delete(p.conns, connID)
 		p.mu.Unlock()
@@ -75,7 +77,7 @@ func (p *PublicServer) handlePublic(conn net.Conn, connID uint32) {
 	}
 }
 
-func (p *PublicServer) SendToPublic(connID uint32, payload []byte) error {
+func (p *PublicServer) HandlePayload(connID uint32, payload []byte) error {
 	p.mu.Lock()
 	conn, ok := p.conns[connID]
 	p.mu.Unlock()

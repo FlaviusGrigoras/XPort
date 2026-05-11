@@ -90,37 +90,37 @@ func (c *Client) readLoop(ctx context.Context) {
 }
 
 func (c *Client) handleNewConnection(connID uint32, initialPayload []byte) {
-  localConn, err := net.DialTimeout("tcp", c.localAddr, 5*time.Second)
-  if err != nil {
-        return
-  }
+	localConn, err := net.DialTimeout("tcp", c.localAddr, 5*time.Second)
+	if err != nil {
+		return
+	}
 
-  c.mu.Lock()
-  c.tunnels[connID] = localConn
-  c.mu.Unlock()
+	c.mu.Lock()
+	c.tunnels[connID] = localConn
+	c.mu.Unlock()
 
-  defer func() {
-        localConn.Close()
-        c.mu.Lock()
-        delete(c.tunnels, connID)
-        c.mu.Unlock()
-  }()
+	defer func() {
+		localConn.Close()
+		c.mu.Lock()
+		delete(c.tunnels, connID)
+		c.mu.Unlock()
+	}()
 
-  // Write initial payload before entering read loop
-  if len(initialPayload) > 0 {
-        localConn.Write(initialPayload)
-  }
+	// Write initial payload before entering read loop
+	if len(initialPayload) > 0 {
+		localConn.Write(initialPayload)
+	}
 
-  buf := make([]byte, 4096)
-  for {
-        n, err := localConn.Read(buf)
-        if err != nil {
-            return
-        }
-        if n > 0 {
-            protocol.WriteFrame(c.conn, connID, buf[:n])
-        }
-  }
+	buf := make([]byte, 4096)
+	for {
+		n, err := localConn.Read(buf)
+		if err != nil {
+			return
+		}
+		if n > 0 {
+			protocol.WriteFrame(c.conn, connID, buf[:n])
+		}
+	}
 }
 
 func (c *Client) AssignedPort() int {
