@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"strings"
@@ -68,6 +69,7 @@ func (h *HandshakeServer) acceptLoop() {
 }
 
 func (h *HandshakeServer) handleClient(conn net.Conn) {
+	log.Printf("[+] New connection received from %s", conn.RemoteAddr().String())
 	clientAddr := strings.Split(conn.RemoteAddr().String(), ":")[0]
 
 	var protoType uint8
@@ -140,6 +142,12 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 		return
 	}
 
+	protoStr := "TCP"
+	if protoType == 2 {
+		protoStr = "UDP"
+	}
+	log.Printf("[✔] Tunnel established: %s <-> :%d (%s)", clientAddr, port, protoStr)
+
 	h.readLoop(conn, stopper, resolver, port)
 }
 
@@ -153,6 +161,7 @@ func (h *HandshakeServer) readLoop(conn net.Conn, stopper func(), resolver *Unif
 		h.mu.Unlock()
 		h.dumpStatus()
 		conn.Close()
+		log.Printf("[-] Tunnel closed: %s <-> :%d", conn.RemoteAddr().String(), port)
 	}()
 
 	for {

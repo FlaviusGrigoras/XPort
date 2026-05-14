@@ -18,9 +18,12 @@ import (
 	xportserver "github.com/anomalyco/xport/internal/server"
 )
 
+var version = "dev"
+
 var rootCmd = &cobra.Command{
-	Use:   "xport",
-	Short: "XPort TCP tunneling tool",
+	Use:     "xport",
+	Short:   "XPort TCP tunneling tool",
+	Version: version,
 }
 
 type TunnelClient interface {
@@ -49,7 +52,8 @@ var startServerCmd = &cobra.Command{
 			return fmt.Errorf("start server: %w", err)
 		}
 
-		fmt.Printf("Server started on port 9100, pool %d-%d\n", poolMin, poolMax)
+		fmt.Printf("🚀 XPort Server is now LISTENING on port 9100\n")
+		fmt.Printf("📡 Port Pool assigned: %d-%d\n", poolMin, poolMax)
 		waitForSignal()
 		handshakeServer.Stop()
 		return nil
@@ -112,7 +116,7 @@ var startClientCmd = &cobra.Command{
 			for scanner.Scan() {
 				line := scanner.Text()
 				fmt.Println(line)
-				if strings.Contains(line, "Forwarding") || strings.Contains(line, "error") {
+				if strings.Contains(line, "Tunnel established") || strings.Contains(line, "error") {
 					break
 				}
 			}
@@ -130,7 +134,9 @@ var startClientCmd = &cobra.Command{
 			return fmt.Errorf("start client: %w", err)
 		}
 
-		fmt.Printf("Forwarding %s localhost:%s → server:%d\n", strings.ToUpper(protoStr), localPort, client.AssignedPort())
+		fmt.Printf("\n✅ Tunnel established!\n")
+		fmt.Printf("🌐 External: %s:%d\n", serverIP, client.AssignedPort())
+		fmt.Printf("🏠 Local: 127.0.0.1:%s (%s)\n\n", localPort, strings.ToUpper(protoStr))
 		fmt.Println("Press Ctrl+C to stop")
 		waitForSignal()
 		return client.Stop()
@@ -169,7 +175,7 @@ var daemonCmd = &cobra.Command{
 			return err
 		}
 
-		fmt.Printf("Forwarding %s localhost:%s → server:%d\n", strings.ToUpper(protoStr), localPort, client.AssignedPort())
+		fmt.Printf("✅ Tunnel established! External: %s:%d -> Local: 127.0.0.1:%s (%s)\n", serverIP, client.AssignedPort(), localPort, strings.ToUpper(protoStr))
 		waitForSignal()
 		return client.Stop()
 	},
