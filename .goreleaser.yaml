@@ -2,7 +2,7 @@ version: 1
 project_name: xport
 
 builds:
-  - dir: ./xport
+  -     dir: .
     main: ./cmd/xport
     binary: xport
     goos:
