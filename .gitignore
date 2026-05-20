@@ -43,4 +43,9 @@ key.pem
 skills-lock.json
 .opencode/
 
+# Local test-fleet deploy script (contains personal SSH host aliases)
+scripts/deploy-test.sh
+
+Media/
+
 PLAN.md
