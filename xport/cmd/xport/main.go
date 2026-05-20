@@ -78,21 +78,20 @@ var startClientCmd = &cobra.Command{
 
 		protoStr, _ := cmd.Flags().GetString("proto")
 		protoStr = strings.ToLower(strings.TrimSpace(protoStr))
-
-		var client TunnelClient
-		if protoStr == "udp" {
-			client = &udp.Client{}
-		} else if protoStr == "tcp" {
-			client = &tcp.Client{}
-		} else {
+		if protoStr != "tcp" && protoStr != "udp" {
 			return fmt.Errorf("unsupported protocol: %s", protoStr)
 		}
 
-		fmt.Print("Enter local port: ")
+		fmt.Print("Enter local port(s) (comma-separated for multiple): ")
 		input, _ = reader.ReadString('\n')
-		localPort := strings.TrimSpace(input)
-		if localPort == "" {
+		portsRaw := strings.TrimSpace(input)
+		if portsRaw == "" {
 			return fmt.Errorf("local port required")
+		}
+
+		localPorts, err := parsePortList(portsRaw)
+		if err != nil {
+			return err
 		}
 
 		fmt.Print("Run in background? (y/N): ")
@@ -100,7 +99,8 @@ var startClientCmd = &cobra.Command{
 		bg := strings.ToLower(strings.TrimSpace(input)) == "y"
 
 		if bg {
-			execCmd := exec.Command(os.Args[0], "daemon", "client", serverIP, localPort, protoStr)
+			portsArg := strings.Join(localPorts, ",")
+			execCmd := exec.Command(os.Args[0], "daemon", "client", serverIP, portsArg, protoStr)
 			detachProcess(execCmd)
 			outPipe, err := execCmd.StdoutPipe()
 			if err != nil {
@@ -113,10 +113,17 @@ var startClientCmd = &cobra.Command{
 			os.WriteFile("/tmp/xport_client.pid", []byte(strconv.Itoa(execCmd.Process.Pid)), 0644)
 
 			scanner := bufio.NewScanner(outPipe)
+			seen := 0
 			for scanner.Scan() {
 				line := scanner.Text()
 				fmt.Println(line)
-				if strings.Contains(line, "Tunnel established") || strings.Contains(line, "error") {
+				if strings.Contains(line, "Tunnel established") {
+					seen++
+					if seen >= len(localPorts) {
+						break
+					}
+				}
+				if strings.Contains(line, "error") {
 					break
 				}
 			}
@@ -126,21 +133,68 @@ var startClientCmd = &cobra.Command{
 			return nil
 		}
 
-		if err := client.Connect(fmt.Sprintf("%s:9100", serverIP)); err != nil {
-			return err
-		}
-		client.SetLocalService(fmt.Sprintf("127.0.0.1:%s", localPort))
-		if err := client.Start(ctx); err != nil {
-			return fmt.Errorf("start client: %w", err)
+		clients := make([]TunnelClient, 0, len(localPorts))
+		for _, p := range localPorts {
+			c := newClient(protoStr)
+			if err := c.Connect(fmt.Sprintf("%s:9100", serverIP)); err != nil {
+				stopAll(clients)
+				return fmt.Errorf("connect for port %s: %w", p, err)
+			}
+			c.SetLocalService(fmt.Sprintf("127.0.0.1:%s", p))
+			if err := c.Start(ctx); err != nil {
+				stopAll(clients)
+				return fmt.Errorf("start client for port %s: %w", p, err)
+			}
+			clients = append(clients, c)
+
+			fmt.Printf("\n✅ Tunnel established!\n")
+			fmt.Printf("🌐 External: %s:%d\n", serverIP, c.AssignedPort())
+			fmt.Printf("🏠 Local: 127.0.0.1:%s (%s)\n", p, strings.ToUpper(protoStr))
 		}
 
-		fmt.Printf("\n✅ Tunnel established!\n")
-		fmt.Printf("🌐 External: %s:%d\n", serverIP, client.AssignedPort())
-		fmt.Printf("🏠 Local: 127.0.0.1:%s (%s)\n\n", localPort, strings.ToUpper(protoStr))
-		fmt.Println("Press Ctrl+C to stop")
+		fmt.Println("\nPress Ctrl+C to stop")
 		waitForSignal()
-		return client.Stop()
+		stopAll(clients)
+		return nil
 	},
+}
+
+func newClient(proto string) TunnelClient {
+	if proto == "udp" {
+		return &udp.Client{}
+	}
+	return &tcp.Client{}
+}
+
+func stopAll(clients []TunnelClient) {
+	for _, c := range clients {
+		_ = c.Stop()
+	}
+}
+
+func parsePortList(raw string) ([]string, error) {
+	parts := strings.Split(raw, ",")
+	ports := make([]string, 0, len(parts))
+	seen := make(map[string]struct{})
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("invalid port: %q", p)
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		ports = append(ports, p)
+	}
+	if len(ports) == 0 {
+		return nil, fmt.Errorf("no valid ports provided")
+	}
+	return ports, nil
 }
 
 var daemonCmd = &cobra.Command{
@@ -151,33 +205,39 @@ var daemonCmd = &cobra.Command{
 			return nil
 		}
 		serverIP := args[1]
-		localPort := args[2]
+		portsArg := args[2]
 		protoStr := args[3]
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		var client TunnelClient
-		if protoStr == "udp" {
-			client = &udp.Client{}
-		} else {
-			client = &tcp.Client{}
-		}
-
-		if err := client.Connect(fmt.Sprintf("%s:9100", serverIP)); err != nil {
+		localPorts, err := parsePortList(portsArg)
+		if err != nil {
 			fmt.Println("error:", err)
 			return err
 		}
 
-		client.SetLocalService(fmt.Sprintf("127.0.0.1:%s", localPort))
-		if err := client.Start(ctx); err != nil {
-			fmt.Println("error:", err)
-			return err
+		clients := make([]TunnelClient, 0, len(localPorts))
+		for _, p := range localPorts {
+			c := newClient(protoStr)
+			if err := c.Connect(fmt.Sprintf("%s:9100", serverIP)); err != nil {
+				fmt.Println("error:", err)
+				stopAll(clients)
+				return err
+			}
+			c.SetLocalService(fmt.Sprintf("127.0.0.1:%s", p))
+			if err := c.Start(ctx); err != nil {
+				fmt.Println("error:", err)
+				stopAll(clients)
+				return err
+			}
+			clients = append(clients, c)
+			fmt.Printf("✅ Tunnel established! External: %s:%d -> Local: 127.0.0.1:%s (%s)\n", serverIP, c.AssignedPort(), p, strings.ToUpper(protoStr))
 		}
 
-		fmt.Printf("✅ Tunnel established! External: %s:%d -> Local: 127.0.0.1:%s (%s)\n", serverIP, client.AssignedPort(), localPort, strings.ToUpper(protoStr))
 		waitForSignal()
-		return client.Stop()
+		stopAll(clients)
+		return nil
 	},
 }
 

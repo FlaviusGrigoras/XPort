@@ -27,6 +27,7 @@ type clientSession struct {
 	handler  ProtocolHandler
 	resolver *UnifiedResolver
 	stopper  func()
+	proto    string
 }
 
 func NewHandshakeServer(pool *PortPool) *HandshakeServer {
@@ -90,8 +91,10 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 	tunnelWriter := protocol.NewTunnelWriter(conn)
 	var handler ProtocolHandler
 	var stopper func()
+	var protoStr string
 
 	if protoType == 1 { // TCP
+		protoStr = "TCP"
 		pub := NewPublicServer(port, conn, resolver, tunnelWriter)
 		if err := pub.Start(); err != nil {
 			resolver.Stop()
@@ -102,6 +105,7 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 		handler = pub
 		stopper = pub.Stop
 	} else if protoType == 2 { // UDP
+		protoStr = "UDP"
 		udpHandler := udpproto.NewUDPProtocol()
 		opts := protocol.StartOptions{
 			LocalAddr: fmt.Sprintf("0.0.0.0:%d", port),
@@ -130,7 +134,7 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 	}
 
 	h.mu.Lock()
-	h.active[port] = &clientSession{conn: conn, handler: handler, resolver: resolver, stopper: stopper}
+	h.active[port] = &clientSession{conn: conn, handler: handler, resolver: resolver, stopper: stopper, proto: protoStr}
 	h.mu.Unlock()
 	h.dumpStatus()
 
@@ -142,10 +146,6 @@ func (h *HandshakeServer) handleClient(conn net.Conn) {
 		return
 	}
 
-	protoStr := "TCP"
-	if protoType == 2 {
-		protoStr = "UDP"
-	}
 	log.Printf("[✔] Tunnel established: %s <-> :%d (%s)", clientAddr, port, protoStr)
 
 	h.readLoop(conn, stopper, resolver, port)
@@ -197,7 +197,7 @@ func (h *HandshakeServer) dumpStatus() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for port, session := range h.active {
-		sb.WriteString(fmt.Sprintf("Port: %d, Remote: %s\n", port, session.conn.RemoteAddr().String()))
+		sb.WriteString(fmt.Sprintf("Port: %d, Protocol: %s, Remote: %s\n", port, session.proto, session.conn.RemoteAddr().String()))
 	}
 	os.WriteFile("/tmp/xport.status", []byte(sb.String()), 0644)
 }
