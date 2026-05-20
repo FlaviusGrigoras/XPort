@@ -167,7 +167,7 @@ Each step must keep `go build ./...` and `go test ./...` green.
   - `goreleaser build --snapshot --clean` → ensure release pipeline still works locally
 - [x] **1.3.10** Update `README.md` install snippet (`cd xport && go install ./cmd/xport` → `go install ./cmd/xport`).
 
-- [ ] **1.3.11** Verify CI workflows still reference old xport/ paths
+- [x] **1.3.11** Verify CI workflows still reference old xport/ paths
 
 - [ ] **1.3.12** Open PR, self-review the diff focusing on import paths (the Go module path stays `github.com/anomalyco/xport`, so internal imports don't need changes — verify).
 
