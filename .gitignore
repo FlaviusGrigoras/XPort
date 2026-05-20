@@ -1,8 +1,6 @@
-# XPort Binaries
-xport/xport
-xport/xport-linux
-xport/xport-pi
-xport/xport-windows.exe
+# Build output
+dist/
+
 *.exe
 *.exe~
 *.dll
@@ -46,6 +44,7 @@ skills-lock.json
 # Local test-fleet deploy script (contains personal SSH host aliases)
 scripts/deploy-test.sh
 
-Media/
+workflow.md
 
-PLAN.md
+ruvector.db
+dev/*.pem

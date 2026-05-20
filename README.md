@@ -14,7 +14,6 @@ make install
 ### Cross-Platform (Go Install)
 If you have Go installed, you can use the standard Go distribution (works on Windows, Mac, Linux):
 ```bash
-cd xport
 go install ./cmd/xport
 ```
 *(Ensure your `~/go/bin` or `$GOPATH/bin` is in your system `$PATH`)*
