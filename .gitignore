@@ -48,3 +48,5 @@ workflow.md
 
 ruvector.db
 dev/*.pem
+
+agentdb.rvf*
