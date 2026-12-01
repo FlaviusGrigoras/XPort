@@ -40,13 +40,15 @@ key.pem
 .agents/
 skills-lock.json
 .opencode/
+agentdb.rvf*
+ruvector.db
 
 # Local test-fleet deploy script (contains personal SSH host aliases)
 scripts/deploy-test.sh
 
 workflow.md
+PLAN.md
 
-ruvector.db
+# Local development files
 dev/*.pem
-
-agentdb.rvf*
+xport-stresstest
